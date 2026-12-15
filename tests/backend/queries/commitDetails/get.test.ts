@@ -119,4 +119,28 @@ describe("commitDetails", () => {
     const result = await commitDetails(simpleGit(repo), { commitHash, dateType: "Author Date" });
     expect(result.commitDetails!.body).toContain("init");
   });
+
+  it("lists the changes of a stash against its base commit only", async () => {
+    const stashRepo = makeRepo();
+    try {
+      fs.writeFileSync(path.join(stashRepo, "f"), "changed");
+      fs.writeFileSync(path.join(stashRepo, "new"), "untracked");
+      git(["add", "f"], stashRepo);
+      git(["stash", "push", "--include-untracked"], stashRepo);
+      const rev = (name: string) =>
+        cp.execFileSync("git", ["rev-parse", name], { cwd: stashRepo }).toString().trim();
+
+      const result = await commitDetails(simpleGit(stashRepo), {
+        commitHash: rev("stash@{0}"),
+        dateType: "Author Date"
+      });
+
+      expect(result.commitDetails?.parents).toEqual([rev("HEAD")]);
+      expect(result.commitDetails?.fileChanges).toEqual([
+        { oldFilePath: "f", newFilePath: "f", type: "M", additions: 1, deletions: 1 }
+      ]);
+    } finally {
+      fs.rmSync(stashRepo, { recursive: true, force: true });
+    }
+  });
 });

@@ -3,7 +3,7 @@
 export type GitRef = {
   hash: string;
   name: string;
-  type: "head" | "tag" | "remote";
+  type: "head" | "tag" | "remote" | "stash";
 };
 
 export type GitRefData = {

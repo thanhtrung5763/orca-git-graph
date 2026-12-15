@@ -238,4 +238,94 @@ describe("loadCommits", () => {
       uncommittedChanges: 0
     });
   });
+
+  describe("stashes", () => {
+    const input = {
+      branchName: "",
+      maxCommits: 300,
+      showRemoteBranches: false,
+      hard: false,
+      dateType: "Author Date" as const,
+      showUncommittedChanges: false
+    };
+
+    it("shows a stash as a row above the commit it was made on", async () => {
+      const stashRepo = makeRepo();
+      try {
+        fs.writeFileSync(path.join(stashRepo, "f"), "changed");
+        fs.writeFileSync(path.join(stashRepo, "new"), "untracked");
+        git(["stash", "push", "--include-untracked", "-m", "work in progress"], stashRepo);
+
+        const result = await loadCommits(simpleGit(stashRepo), input);
+
+        const [stash, base] = result.commits;
+        expect(result.commits).toHaveLength(2);
+        expect(stash?.message).toBe("On main: work in progress");
+        expect(stash?.refs).toEqual([{ hash: stash?.hash, name: "stash@{0}", type: "stash" }]);
+        // Only the first parent: the index and untracked commits are not history.
+        expect(stash?.parentHashes).toEqual([base?.hash]);
+      } finally {
+        fs.rmSync(stashRepo, { recursive: true, force: true });
+      }
+    });
+
+    it("keeps the uncommitted changes row on top", async () => {
+      const stashRepo = makeRepo();
+      try {
+        fs.writeFileSync(path.join(stashRepo, "f"), "changed");
+        git(["stash"], stashRepo);
+        fs.writeFileSync(path.join(stashRepo, "f"), "changed again");
+
+        const result = await loadCommits(simpleGit(stashRepo), {
+          ...input,
+          showUncommittedChanges: true
+        });
+
+        expect(result.commits.map((commit) => commit.hash)).toEqual([
+          "*",
+          expect.any(String),
+          expect.any(String)
+        ]);
+        expect(result.commits[1]?.refs[0]?.type).toBe("stash");
+      } finally {
+        fs.rmSync(stashRepo, { recursive: true, force: true });
+      }
+    });
+
+    it("lists every stash of one commit, the newest first", async () => {
+      const stashRepo = makeRepo();
+      try {
+        fs.writeFileSync(path.join(stashRepo, "f"), "one");
+        git(["stash"], stashRepo);
+        fs.writeFileSync(path.join(stashRepo, "f"), "two");
+        git(["stash"], stashRepo);
+
+        const result = await loadCommits(simpleGit(stashRepo), input);
+
+        expect(result.commits.flatMap((commit) => commit.refs.map((ref) => ref.name))).toEqual([
+          "stash@{0}",
+          "stash@{1}",
+          "main"
+        ]);
+      } finally {
+        fs.rmSync(stashRepo, { recursive: true, force: true });
+      }
+    });
+
+    it("leaves out a stash whose base commit is not loaded", async () => {
+      const stashRepo = makeRepo();
+      try {
+        fs.writeFileSync(path.join(stashRepo, "f"), "changed");
+        git(["stash"], stashRepo);
+        git(["commit", "--allow-empty", "-m", "newer"], stashRepo);
+        git(["commit", "--allow-empty", "-m", "newest"], stashRepo);
+
+        const result = await loadCommits(simpleGit(stashRepo), { ...input, maxCommits: 2 });
+
+        expect(result.commits.map((commit) => commit.message)).toEqual(["newest", "newer"]);
+      } finally {
+        fs.rmSync(stashRepo, { recursive: true, force: true });
+      }
+    });
+  });
 });

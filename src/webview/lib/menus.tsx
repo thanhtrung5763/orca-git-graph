@@ -81,6 +81,10 @@ function confirmOnParent(options: {
   });
 }
 
+export function isStash(commit: GitCommitNode): boolean {
+  return commit.refs.some((gitRef) => gitRef.type === "stash");
+}
+
 export function commitMenu(
   commit: GitCommitNode,
   messages: CommitMessages
@@ -88,6 +92,16 @@ export function commitMenu(
   const hash = commit.hash;
   const source = commitMenuSource(hash);
   const shortHash = abbrevCommit(hash);
+
+  // A stash is not a commit to check out, reset to or merge: it only offers its hash.
+  if (isStash(commit)) {
+    return [
+      {
+        title: window.l10n.copyCommitHash,
+        onClick: () => copyToClipboard(window.l10n.typeCommitHash, hash)
+      }
+    ];
+  }
 
   return [
     {

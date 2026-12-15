@@ -1,5 +1,6 @@
 import type { SimpleGit } from "simple-git";
 
+import { listStashes, type GitStash } from "@/backend/queries/stashes";
 import type {
   DateType,
   GitCommitNode,
@@ -126,6 +127,25 @@ async function countUnsavedChanges(git: SimpleGit) {
   }
 }
 
+/**
+ * Put each stash just above the commit it was made on, and no higher than its date allows so the
+ * rows stay in date order. A stash whose base commit is not loaded is left out: it would hang in the
+ * graph with nothing to join. `from` keeps the uncommitted changes row on top.
+ */
+function insertStashes(commits: GitLogEntry[], stashes: GitStash[], from: number) {
+  for (const stash of stashes) {
+    const base = commits.findIndex((commit) => commit.hash === stash.parentHashes[0]);
+    if (base === -1) {
+      continue;
+    }
+    let position = from;
+    while (position < base && (commits[position]?.date ?? 0) >= stash.date) {
+      position++;
+    }
+    commits.splice(position, 0, stash);
+  }
+}
+
 /** `repo` and `branchName` are echoed back by the message layer, not by the query. */
 type LoadCommitsResult = Omit<QueryResult<"loadCommits">, "repo" | "branchName">;
 
@@ -168,6 +188,9 @@ export async function loadCommits(
     }
   }
 
+  const stashes = await listStashes(git, dateType);
+  insertStashes(commits, stashes, commits[0]?.hash === "*" ? 1 : 0);
+
   const commitNodes: GitCommitNode[] = [];
   const commitLookup: { [hash: string]: number } = {};
   for (const [i, commit] of commits.entries()) {
@@ -186,6 +209,13 @@ export async function loadCommits(
     const commitIndex = commitLookup[ref.hash];
     if (commitIndex !== undefined) {
       commitNodes[commitIndex]?.refs.push(ref);
+    }
+  }
+
+  for (const stash of stashes) {
+    const commitIndex = commitLookup[stash.hash];
+    if (commitIndex !== undefined) {
+      commitNodes[commitIndex]?.refs.push({ hash: stash.hash, name: stash.name, type: "stash" });
     }
   }
 

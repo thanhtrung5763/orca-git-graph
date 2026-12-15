@@ -1,5 +1,6 @@
 import type { SimpleGit } from "simple-git";
 
+import { listStashes } from "@/backend/queries/stashes";
 import type { DateType, GitCommitDetails, GitFileChangeType, QueryResult } from "@/backend/types";
 
 const eolRegex = /\r\n|\r|\n/g;
@@ -54,30 +55,44 @@ async function fetchCommitInfo(
   };
 }
 
-async function fetchNameStatus(git: SimpleGit, commitHash: string): Promise<string[]> {
+/**
+ * A stash is a merge of the work tree, the index and the untracked files. `-m` would list the
+ * changes against each of those parents in turn, so a stash is compared with its first parent only.
+ */
+function treeArgs(stash: boolean): string[] {
+  return stash ? [] : ["-m", "--root"];
+}
+
+function treeRevisions(commitHash: string, stash: boolean): string[] {
+  return stash ? [`${commitHash}^1`, commitHash] : [commitHash];
+}
+
+async function fetchNameStatus(
+  git: SimpleGit,
+  commitHash: string,
+  stash: boolean
+): Promise<string[]> {
   const stdout = await git.raw([
     "diff-tree",
     "--name-status",
     "-r",
-    "-m",
-    "--root",
+    ...treeArgs(stash),
     "--find-renames",
     "--diff-filter=AMDR",
-    commitHash
+    ...treeRevisions(commitHash, stash)
   ]);
   return stdout.split(eolRegex);
 }
 
-async function fetchNumStat(git: SimpleGit, commitHash: string): Promise<string[]> {
+async function fetchNumStat(git: SimpleGit, commitHash: string, stash: boolean): Promise<string[]> {
   const stdout = await git.raw([
     "diff-tree",
     "--numstat",
     "-r",
-    "-m",
-    "--root",
+    ...treeArgs(stash),
     "--find-renames",
     "--diff-filter=AMDR",
-    commitHash
+    ...treeRevisions(commitHash, stash)
   ]);
   return stdout.split(eolRegex);
 }
@@ -87,14 +102,22 @@ export async function commitDetails(
   input: CommitDetailsInput
 ): Promise<QueryResult<"commitDetails">> {
   try {
+    const stash = (await listStashes(git, input.dateType)).some(
+      (entry) => entry.hash === input.commitHash
+    );
     const [details, nameStatusLines, numStatLines] = await Promise.all([
       fetchCommitInfo(git, input.commitHash, input.dateType),
-      fetchNameStatus(git, input.commitHash),
-      fetchNumStat(git, input.commitHash)
+      fetchNameStatus(git, input.commitHash, stash),
+      fetchNumStat(git, input.commitHash, stash)
     ]);
+    if (stash) {
+      details.parents = details.parents.slice(0, 1);
+    }
+    // `diff-tree` names the commit on a first line, except when it compares two trees.
+    const header = stash ? 0 : 1;
 
     const fileLookup: { [file: string]: number } = {};
-    for (const nameStatusLine of nameStatusLines.slice(1, -1)) {
+    for (const nameStatusLine of nameStatusLines.slice(header, -1)) {
       const [status, oldPath, ...newPaths] = nameStatusLine.split("\t");
       const type = status?.[0];
       if (type === undefined || oldPath === undefined) {
@@ -112,7 +135,7 @@ export async function commitDetails(
       });
     }
 
-    for (const numStatLine of numStatLines.slice(1, -1)) {
+    for (const numStatLine of numStatLines.slice(header, -1)) {
       const [additions, deletions, path, ...extraFields] = numStatLine.split("\t");
       if (
         additions === undefined ||
